@@ -574,18 +574,30 @@ local function CreateCatcher()
 			EndStroke()
 		elseif panning then
 			panning = false
-			sc.mouseButtonInfo.LeftButton.down = false
+			if sc.OnMouseUp then sc:OnMouseUp("LeftButton") end
 		end
 	end)
 	catcher:SetScript("OnMouseWheel", function(_, delta) mod.WheelZoom(delta) end)
 	catcher:SetScript("OnUpdate", StrokeUpdate)
-	catcher:EnableKeyboard(true)
-	catcher:SetPropagateKeyboardInput(true)
+	local passing = false
+	local function TakeKeys()
+		if InCombatLockdown() then
+			if not passing then catcher:EnableKeyboard(false) end
+			return
+		end
+		catcher:SetPropagateKeyboardInput(true)
+		passing = true
+		catcher:EnableKeyboard(true)
+	end
+	TakeKeys()
+	catcher:HookScript("OnShow", TakeKeys)
+	ns.RegisterEvent(catcher, "PLAYER_REGEN_ENABLED", function() if catcher:IsShown() then TakeKeys() end end)
 	catcher:SetScript("OnKeyDown", function(self, key)
 		if key == "Z" and IsControlKeyDown() and not InCombatLockdown() then
 			self:SetPropagateKeyboardInput(false)
+			passing = false
 			Undo()
-			C_Timer.After(0, function() if not InCombatLockdown() then self:SetPropagateKeyboardInput(true) end end)
+			C_Timer.After(0, TakeKeys)
 		end
 	end)
 end

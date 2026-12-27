@@ -519,7 +519,7 @@ local function Heard(full, text, guild, guid, sender)
 end
 
 local function OnAddonMessage(_, _, prefix, text, channel, from)
-	if prefix ~= PREFIX then return end
+	if Safe.IsSecret(prefix) or prefix ~= PREFIX then return end
 	if Safe.IsSecret(text) or Safe.IsSecret(from) or Safe.IsSecret(channel) or type(text) ~= "string" then return end
 	if channel ~= "GUILD" and channel ~= "WHISPER" then return end
 	local full = Full(from)
@@ -528,7 +528,7 @@ local function OnAddonMessage(_, _, prefix, text, channel, from)
 end
 
 local function OnBattleNetMessage(_, _, prefix, text, _, id)
-	if prefix ~= PREFIX then return end
+	if Safe.IsSecret(prefix) or prefix ~= PREFIX then return end
 	if Safe.IsSecret(text) or Safe.IsSecret(id) or type(text) ~= "string" or type(id) ~= "number" then return end
 	local g = C_BattleNet and C_BattleNet.GetGameAccountInfoByID and C_BattleNet.GetGameAccountInfoByID(id)
 	local full = type(g) == "table" and Full(g.characterName, g.realmName)

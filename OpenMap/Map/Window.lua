@@ -261,11 +261,14 @@ function mod:ResetWindow()
 	mod.db.windowScale = 1
 	mod.db.windowSize = false
 	if map and not moveAny then
-		ours = true
-		map:SetScale(1)
-		if blizzardSize and not Maximized() then map:SetSize(blizzardSize[1] + LogWidth(), blizzardSize[2]) Refit() end
-		ours = false
-		if map:IsShown() and not InCombatLockdown() then HideUIPanel(map) ShowUIPanel(map) end
+		ns.OutOfCombat("resetWindow", function()
+			if not map or moveAny then return end
+			ours = true
+			map:SetScale(1)
+			if blizzardSize and not Maximized() then map:SetSize(blizzardSize[1] + LogWidth(), blizzardSize[2]) Refit() end
+			ours = false
+			if map:IsShown() and not InCombatLockdown() then HideUIPanel(map) ShowUIPanel(map) end
+		end)
 	end
 end
 
@@ -468,6 +471,7 @@ function mod:SetupWindow(worldMap)
 		if LaidByBlizzard() then return end
 		Refit()
 	end
+	local Buttons
 	-- (what waited out combat: the window laid out again, the question asked)
 	ns.RegisterEvent(windowOwner, "PLAYER_REGEN_ENABLED", function()
 		if not (afterCombat or afterCombatRefit) then return end
@@ -475,7 +479,7 @@ function mod:SetupWindow(worldMap)
 		if map:IsShown() then
 			RefitNative(Laid())
 			if afterCombatRefit and not Maximized() then UpdateSpacer() end
-			LayoutQuestCorner()
+			if Buttons then Buttons() else LayoutQuestCorner() end
 		end
 		afterCombatRefit = false
 		if classicMap then AskClassicMap() end
@@ -637,10 +641,14 @@ function mod:SetupWindow(worldMap)
 	-- Blizzard's buttons on the map over its icons and the dungeon view (the quest log's button among
 	-- them); and that button's arrows turned (Blizzard's point the other way): the log comes in from
 	-- the right, so in is ◀ and away is ▶
-	local function Buttons()
-		local over = OverIcons() + 2
-		for _, f in ipairs(map.overlayFrames or {}) do
-			if f.GetFrameLevel and f:GetFrameLevel() < over then f:SetFrameLevel(over) end
+	Buttons = function()
+		if InCombatLockdown() then
+			afterCombat = true
+		else
+			local over = OverIcons() + 2
+			for _, f in ipairs(map.overlayFrames or {}) do
+				if f.GetFrameLevel and f:GetFrameLevel() < over then f:SetFrameLevel(over) end
+			end
 		end
 		LayoutQuestCorner()
 		TurnArrows(map.SidePanelToggle)
@@ -718,11 +726,12 @@ local function FitDetailsPaper(details)
 	bg:SetHeight(want)
 end
 
+local stretched = setmetatable({}, { __mode = "k" })
 local function StretchDetails()
 	local quests = Log() and Log().QuestsFrame
 	local details = quests and quests.DetailsFrame
-	if not details or not details.ScrollFrame or details.omStretched then return end
-	details.omStretched = true
+	if not details or not details.ScrollFrame or stretched[details] then return end
+	stretched[details] = true
 	details:SetPoint("BOTTOMRIGHT", quests, "BOTTOMRIGHT", 0, -DETAILS_BELOW)
 	details.ScrollFrame:SetPoint("BOTTOMLEFT", details, "BOTTOMLEFT", 5, TEXT_FOOT)
 	-- (after Blizzard sizes it for its own height, each time the details show)
@@ -732,9 +741,10 @@ end
 
 -- the quest log's scroll bars end this much higher, clear of the window's resize grip in the corner
 local BAR_LIFT = 26
+local lifted = setmetatable({}, { __mode = "k" })
 local function LiftBar(bar)
-	if not bar or bar.omLifted or not bar.GetNumPoints then return end
-	bar.omLifted = true
+	if not bar or lifted[bar] or not bar.GetNumPoints then return end
+	lifted[bar] = true
 	local points = {}
 	for i = 1, bar:GetNumPoints() do points[i] = { bar:GetPoint(i) } end
 	bar:ClearAllPoints()

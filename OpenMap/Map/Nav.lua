@@ -243,12 +243,16 @@ local function ClearTomTom()
 	tomtomPoint = nil
 end
 
+local function ClearGameWaypoint()
+	if C_Map.ClearUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+end
+
 local function ClearPin()
 	if Holding() then       -- (the controller view: as the map closes, above)
 		if C_Map.HasUserWaypoint and C_Map.HasUserWaypoint() then Hold(false) else held = nil end
 	else
 		held = nil
-		if C_Map.ClearUserWaypoint then pcall(C_Map.ClearUserWaypoint) end
+		if C_Map.ClearUserWaypoint then ns.OutOfCombat("clearWaypoint", ClearGameWaypoint) end
 	end
 	mod.char.pin = nil
 	ClearTomTom()
@@ -729,31 +733,32 @@ local function IndexQuestie()
 	queue("object", QDB.ObjectPointers, QDB.QueryObjectSingle)
 	queue("quest", QDB.QuestPointers, QDB.QueryQuestSingle)
 	local i, seen = 0, {}
-	local function Step()
-		local ok, err = pcall(function()
-			for _ = 1, CHUNK do
-				i = i + 1
-				local t = todo[i]
-				if not t then questie.state = "done" return end
-				local kind, id, query = t[1], t[2], t[3]
-				local name = query(id, "name")
-				-- (only what has a place: an NPC or object with spawns, a quest with someone to give it)
-				local where = query(id, kind == "quest" and "startedBy" or "spawns")
-				if type(name) == "string" and name ~= "" and type(where) == "table" and next(where) then
-					-- (one entry for every record of one name, as Questie keeps some: Spirit Healers, a quest of each
-					-- faction's: all their places)
-					local key = kind .. name
-					local e = seen[key]
-					if e then
-						e.ids[#e.ids + 1] = id
-					else
-						e = Entry(name, L[QUESTIE_KIND[kind]], { q = kind, ids = { id } })
-						seen[key] = e
-						questie.list[#questie.list + 1] = e
-					end
+	local function StepChunk()
+		for _ = 1, CHUNK do
+			i = i + 1
+			local t = todo[i]
+			if not t then questie.state = "done" return end
+			local kind, id, query = t[1], t[2], t[3]
+			local name = query(id, "name")
+			-- (only what has a place: an NPC or object with spawns, a quest with someone to give it)
+			local where = query(id, kind == "quest" and "startedBy" or "spawns")
+			if type(name) == "string" and name ~= "" and type(where) == "table" and next(where) then
+				-- (one entry for every record of one name, as Questie keeps some: Spirit Healers, a quest of each
+				-- faction's: all their places)
+				local key = kind .. name
+				local e = seen[key]
+				if e then
+					e.ids[#e.ids + 1] = id
+				else
+					e = Entry(name, L[QUESTIE_KIND[kind]], { q = kind, ids = { id } })
+					seen[key] = e
+					questie.list[#questie.list + 1] = e
 				end
 			end
-		end)
+		end
+	end
+	local function Step()
+		local ok, err = pcall(StepChunk)
 		if not ok then
 			questie.state = "done"
 			geterrorhandler()(err)
@@ -1269,14 +1274,20 @@ local function HideOwnGroup()
 	ownGroup.key, ownGroup.tip = nil, nil
 	if GameTooltip:IsOwned(ownGroup.dots) then GameTooltip:Hide() end
 end
-local function OwnGroupTip(f)
-	local units = { pcall(f.GetMouseOverUnits, f) }
-	local names = {}
-	for i = 2, units[1] and #units or 0 do
-		local unit = Safe.Value(units[i])
-		if type(unit) == "string" and not UnitIsUnit(unit, "player") then names[#names + 1] = Safe.Call(UnitName, unit) or "?" end
+local ownTipNames = {}
+local function CollectOwnGroupTip(ok, ...)
+	wipe(ownTipNames)
+	if not ok then return "" end
+	for i = 1, select("#", ...) do
+		local unit = Safe.Value(select(i, ...))
+		if type(unit) == "string" and not Safe.Call(UnitIsUnit, unit, "player") then
+			ownTipNames[#ownTipNames + 1] = Safe.Call(UnitName, unit) or "?"
+		end
 	end
-	local tip = table.concat(names, "\n")
+	return table.concat(ownTipNames, "\n")
+end
+local function OwnGroupTip(f)
+	local tip = CollectOwnGroupTip(pcall(f.GetMouseOverUnits, f))
 	if tip == ownGroup.tip then return end
 	ownGroup.tip = tip
 	if tip == "" then

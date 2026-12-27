@@ -40,24 +40,32 @@ local Safe = {}
 ns.Safe = Safe
 
 function Safe.IsSecret(v)
-	return issecretvalue ~= nil and issecretvalue(v) or false
+	if issecretvalue ~= nil and issecretvalue(v) then return true end
+	if canaccessvalue ~= nil and not canaccessvalue(v) then return true end
+	return false
 end
 
 function Safe.Value(v)
-	if issecretvalue and issecretvalue(v) then return nil end
+	if (issecretvalue ~= nil and issecretvalue(v)) or (canaccessvalue ~= nil and not canaccessvalue(v)) then return nil end
 	return v
+end
+
+local function ReadXY(vec)
+	return vec.x, vec.y
 end
 
 -- a position's x, y: Blizzard's vectors have GetXY, but some APIs on this client hand back
 -- a plain { x, y } table (or secret values in combat/instances)
 function Safe.XY(vec)
 	if Safe.IsSecret(vec) or type(vec) ~= "table" then return end
+	if canaccesstable ~= nil and not canaccesstable(vec) then return end
 	local x, y
 	if vec.GetXY then
 		local ok, gx, gy = pcall(vec.GetXY, vec)
 		if ok then x, y = gx, gy end
 	else
-		x, y = vec.x, vec.y
+		local ok, gx, gy = pcall(ReadXY, vec)
+		if ok then x, y = gx, gy end
 	end
 	if not Safe.Finite(x, y) then return end
 	return x, y
@@ -98,7 +106,9 @@ end
 local eventFrame = CreateFrame("Frame")
 local handlers = {}
 eventFrame:SetScript("OnEvent", function(_, event, ...)
-	for owner, fn in pairs(handlers[event] or {}) do
+	local list = handlers[event]
+	if not list then return end
+	for owner, fn in pairs(list) do
 		local ok, err = pcall(fn, owner, event, ...)
 		if not ok then geterrorhandler()(err) end
 	end
@@ -118,18 +128,19 @@ end
 -- carrying OpenMap's taint, and in a fight that redraw reads your buffs, which the game then refuses ("auras
 -- ... secret while tainted by OpenMap"), and that redraw stops (#295)
 local afterFight, afterFightOwner = {}, {}
+local function FlushAfterFight()
+	local list = afterFight
+	afterFight = {}
+	ns.UnregisterEvent(afterFightOwner, "PLAYER_REGEN_ENABLED")
+	for _, f in pairs(list) do
+		local ok, err = pcall(f)
+		if not ok then geterrorhandler()(err) end
+	end
+end
 function ns.OutOfCombat(key, fn)
 	if not (InCombatLockdown and InCombatLockdown()) then return fn() end
 	afterFight[key] = fn
-	ns.RegisterEvent(afterFightOwner, "PLAYER_REGEN_ENABLED", function()
-		local list = afterFight
-		afterFight = {}
-		ns.UnregisterEvent(afterFightOwner, "PLAYER_REGEN_ENABLED")
-		for _, f in pairs(list) do
-			local ok, err = pcall(f)
-			if not ok then geterrorhandler()(err) end
-		end
-	end)
+	ns.RegisterEvent(afterFightOwner, "PLAYER_REGEN_ENABLED", FlushAfterFight)
 end
 
 -- OpenMap's windows closed by Escape, and as the game closes every window (each zone change): on a list of OpenMap's

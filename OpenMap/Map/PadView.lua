@@ -1246,15 +1246,17 @@ local function PinsOff()
 	return rule ~= nil and C_GameRules ~= nil and C_GameRules.IsGameRuleActive ~= nil and C_GameRules.IsGameRuleActive(rule) and true or false
 end
 
+local function ReadPadCursor()
+	if PinsOff() then return end
+	return map:GetMapID(), map:GetNormalizedGamepadCursorPosition()
+end
+
 -- the left stick pressed, after Blizzard's own GamepadTryPlaceWaypoint. That one did one of three things:
 -- nothing (a game rule: whatever waypoint is there is someone else's), took the waypoint off (its cursor was
 -- on it: none there now), or set one where its cursor is on its map: only that one is put again here
 function PadPressed()
 	if not (built and view:IsShown() and map.GetNormalizedGamepadCursorPosition) then return end
-	local ok, mapID, x, y = pcall(function()
-		if PinsOff() then return end
-		return map:GetMapID(), map:GetNormalizedGamepadCursorPosition()
-	end)
+	local ok, mapID, x, y = pcall(ReadPadCursor)
 	if not ok or type(mapID) ~= "number" or type(x) ~= "number" or type(y) ~= "number"
 		or ns.Safe.IsSecret(x) or ns.Safe.IsSecret(y) then return end
 	local ok2, stick = pcall(WaypointAt, mapID, x, y)

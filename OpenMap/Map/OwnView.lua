@@ -35,6 +35,16 @@ local levelOf = {}              -- an addon's icon -> { level, fixed }: its own 
 local drag                      -- { sx, sy, u, v, zoom, moved }: a drag under way
 local scanAt = 0
 local placedScale             -- the view's scale your group's dots were last sized for
+local seen = {}                 -- reused in PlaceIcons (zero per-frame allocations)
+local qProxyData = {}           -- read-only Questie pin snapshots: recycled { wu, wv, atlas, file, r, g, b, va, alpha, w, h, sub, icon }
+local qProxyPlaced = {}         -- reused entries for shown proxies: { x, y, w, h, icon }
+local qProxyNear = {}           -- reused list of clustered Questie icons for tooltip
+local qProxyCount = 0
+local qProxyPool = {}           -- OpenMap's own Texture pool on iconLayer (never touches Questie's frames)
+local qProxyShown = 0
+local qProxyHovered             -- currently hovered Questie icon (read-only ref)
+local qTipAt = 0
+local QUESTIE_CLUSTER_SQ = 16 * 16
 
 -- every copy of the pins library loaded: name -> library (as the controller view's, PadView.lua)
 local function PinLibs()
@@ -59,9 +69,15 @@ mod.OwnPinLibs = PinLibs
 -- an icon's place in the world (normalized), from the library's data
 local function IconWorld(icon, data)
 	local uiMapID = data.uiMapID
-	if uiMapID and icon.UiMapID == uiMapID and type(icon.x) == "number" and type(icon.y) == "number" then
-		local l, r, t, b = S.Rect(uiMapID)
-		if l then return l + icon.x / 100 * (r - l), t + icon.y / 100 * (b - t) end
+	if uiMapID then
+		if type(data.mapX) == "number" and type(data.mapY) == "number" then
+			local l, r, t, b = S.Rect(uiMapID)
+			if l then return l + data.mapX * (r - l), t + data.mapY * (b - t) end
+		end
+		if icon.UiMapID == uiMapID and type(icon.x) == "number" and type(icon.y) == "number" then
+			local l, r, t, b = S.Rect(uiMapID)
+			if l then return l + icon.x / 100 * (r - l), t + icon.y / 100 * (b - t) end
+		end
 	end
 	-- (the library's x, y are the game's world Y, X: Extras.lua)
 	if type(data.instanceID) == "number" and type(data.x) == "number" and type(data.y) == "number" and S.FromYards then
@@ -69,15 +85,210 @@ local function IconWorld(icon, data)
 	end
 end
 
+-- read-only iterator over Questie's registered worldmap pins when Questie.API is active (Questie 12.22.1+):
+-- never calls ImportModule (which creates empty modules) and never mutates Questie's frames
+local function QuestieProxySource()
+	local loader = _G.QuestieLoader
+	local modules = type(loader) == "table" and rawget(loader, "_modules")
+	local pins = type(modules) == "table" and (rawget(modules, "HBDPins") or rawget(modules, "HereBeDragonsPins"))
+	if type(pins) ~= "table" and LibStub then
+		pins = LibStub(QUESTIE_LIB, true)
+	end
+	if type(pins) ~= "table" then return end
+	if type(pins.EnumerateRegisteredWorldMapIcons) == "function" then
+		local ok, iter, state, init = pcall(pins.EnumerateRegisteredWorldMapIcons)
+		if ok and type(iter) == "function" then return iter, state, init end
+	end
+	if type(pins.worldmapPins) == "table" then
+		return pairs(pins.worldmapPins)
+	end
+end
+
+-- strictly read-only snapshot of one Questie worldmap icon (called under pcall)
+local function ReadQuestieIcon(icon, data)
+	if icon.hidden or icon.miniMapIcon or icon.type == "line" then return end
+	local wu, wv = IconWorld(icon, data)
+	if not (wu and wv) then return end
+	local tex = icon.texture
+	if type(tex) ~= "table" then return end
+	local atlas = tex.GetAtlas and tex:GetAtlas() or nil
+	local file = not atlas and tex.GetTexture and tex:GetTexture() or nil
+	if not atlas and not file then return end
+	local r, g, b, va = 1, 1, 1, 1
+	if type(tex.r) == "number" and type(tex.g) == "number" and type(tex.b) == "number" then
+		r, g, b, va = tex.r, tex.g, tex.b, type(tex.a) == "number" and tex.a or 1
+	elseif tex.GetVertexColor then
+		local vr, vg, vb, vAlpha = tex:GetVertexColor()
+		if type(vr) == "number" then r, g, b, va = vr, vg, vb, vAlpha or 1 end
+	end
+	local alpha = icon.GetAlpha and icon:GetAlpha() or 1
+	if type(alpha) ~= "number" or alpha <= 0 or va <= 0 then return end
+	local w = icon.GetWidth and icon:GetWidth() or 16
+	local h = icon.GetHeight and icon:GetHeight() or 16
+	if type(w) ~= "number" or w <= 0 then w = 16 end
+	if type(h) ~= "number" or h <= 0 then h = 16 end
+	local sub = 1
+	if icon.isManualIcon then
+		sub = 0
+	elseif icon.GetFrameLevel then
+		local lv = icon:GetFrameLevel()
+		if type(lv) == "number" then sub = math.max(1, math.min(7, lv - 2015)) end
+	end
+	return wu, wv, atlas, file, r, g, b, va, alpha, w, h, sub
+end
+
+local function ScanQuestieProxies()
+	qProxyCount = 0
+	if not (mod.QuestieApi and mod.QuestieApi()) then return end
+	local iter, state, key = QuestieProxySource()
+	if not iter then return end
+	for icon, data in iter, state, key do
+		if type(icon) == "table" and type(data) == "table" then
+			local ok, wu, wv, atlas, file, r, g, b, va, alpha, w, h, sub = pcall(ReadQuestieIcon, icon, data)
+			if ok and wu and wv then
+				qProxyCount = qProxyCount + 1
+				local e = qProxyData[qProxyCount]
+				if not e then e = {} qProxyData[qProxyCount] = e end
+				e[1], e[2], e[3], e[4] = wu, wv, atlas, file
+				e[5], e[6], e[7], e[8] = r, g, b, va
+				e[9], e[10], e[11], e[12], e[13] = alpha, w, h, sub, icon
+			end
+		end
+	end
+end
+
+local function HideQuestieProxies(from)
+	for i = from, qProxyShown do
+		local t = qProxyPool[i]
+		if t then t:Hide() end
+	end
+	qProxyShown = from - 1
+end
+
+-- render read-only proxy textures for Questie's icons on OpenMap's own iconLayer (zero per-frame allocations)
+local function PlaceQuestieProxies(u, v, pu, pv, hw, hh, questieOn)
+	if not questieOn or qProxyCount == 0 or not iconLayer.CreateTexture then
+		if qProxyShown > 0 then HideQuestieProxies(1) end
+		return
+	end
+	local used = 0
+	for i = 1, qProxyCount do
+		local e = qProxyData[i]
+		local x, y = (e[1] - u) / pu, (e[2] - v) / pv
+		if x > -hw and x < hw and y > -hh and y < hh then
+			used = used + 1
+			local t = qProxyPool[used]
+			if not t then
+				t = iconLayer:CreateTexture(nil, "OVERLAY")
+				if t.SetTexelSnappingBias then t:SetTexelSnappingBias(0) end
+				if t.SetSnapToPixelGrid then t:SetSnapToPixelGrid(false) end
+				qProxyPool[used] = t
+			end
+			if e[3] then
+				if t.omAtlas ~= e[3] then
+					t:SetAtlas(e[3])
+					t.omAtlas, t.omFile = e[3], nil
+				end
+			else
+				if t.omFile ~= e[4] or t.omAtlas ~= nil then
+					t:SetTexture(e[4])
+					t.omFile, t.omAtlas = e[4], nil
+				end
+			end
+			if t.omR ~= e[5] or t.omG ~= e[6] or t.omB ~= e[7] or t.omVA ~= e[8] then
+				t:SetVertexColor(e[5], e[6], e[7], e[8])
+				t.omR, t.omG, t.omB, t.omVA = e[5], e[6], e[7], e[8]
+			end
+			if t.omA ~= e[9] then
+				t:SetAlpha(e[9])
+				t.omA = e[9]
+			end
+			if t.omW ~= e[10] or t.omH ~= e[11] then
+				t:SetSize(e[10], e[11])
+				t.omW, t.omH = e[10], e[11]
+			end
+			if t.omSub ~= e[12] then
+				t:SetDrawLayer("OVERLAY", e[12])
+				t.omSub = e[12]
+			end
+			t:ClearAllPoints()
+			t:SetPoint("CENTER", iconLayer, "CENTER", x, -y)
+			local p = qProxyPlaced[used]
+			if not p then p = {} qProxyPlaced[used] = p end
+			p[1], p[2], p[3], p[4], p[5] = x, y, e[10], e[11], e[13]
+			if used > qProxyShown then t:Show() end
+		end
+	end
+	if used < qProxyShown then
+		HideQuestieProxies(used + 1)
+	else
+		qProxyShown = used
+	end
+end
+
+local function QuestieTipModule()
+	local loader = _G.QuestieLoader
+	local modules = type(loader) == "table" and rawget(loader, "_modules")
+	local tips = type(modules) == "table" and rawget(modules, "MapIconTooltip")
+	if type(tips) == "table" and type(tips.ShowOnTooltip) == "function" then return tips end
+end
+
+local function HideQuestieProxyTip()
+	if not qProxyHovered then return end
+	qProxyHovered = nil
+	if GameTooltip and GameTooltip.IsOwned and GameTooltip:IsOwned(view) then GameTooltip:Hide() end
+end
+
+local function UpdateQuestieProxyTip()
+	if not (own and own.on and view and qProxyShown > 0) or drag or not view:IsMouseOver() then
+		HideQuestieProxyTip()
+		return
+	end
+	if GameTooltip and GameTooltip:IsShown() and GameTooltip.IsOwned and not GameTooltip:IsOwned(view) then
+		qProxyHovered = nil
+		return
+	end
+	local sx, sy = input.CursorOffset()
+	if not (sx and sy) then HideQuestieProxyTip() return end
+	local bestIcon, bestX, bestY, bestD
+	for i = 1, qProxyShown do
+		local p = qProxyPlaced[i]
+		local dx, dy = sx - p[1], sy - p[2]
+		local r = math.max(p[3], p[4]) * 0.65
+		local d = dx * dx + dy * dy
+		if d <= r * r and (not bestD or d < bestD) then
+			bestIcon, bestX, bestY, bestD = p[5], p[1], p[2], d
+		end
+	end
+	if not bestIcon then HideQuestieProxyTip() return end
+	if bestIcon == qProxyHovered and GameTooltip and GameTooltip:IsShown() and GameTooltip:IsOwned(view) then return end
+	local tips = QuestieTipModule()
+	if not tips then HideQuestieProxyTip() return end
+	wipe(qProxyNear)
+	local n = 0
+	for i = 1, qProxyShown do
+		local p = qProxyPlaced[i]
+		local dx, dy = p[1] - bestX, p[2] - bestY
+		if dx * dx + dy * dy <= QUESTIE_CLUSTER_SQ then
+			n = n + 1
+			qProxyNear[n] = p[5]
+		end
+	end
+	qProxyHovered = bestIcon
+	GameTooltip:Hide()
+	pcall(tips.ShowOnTooltip, bestIcon, GameTooltip, view, qProxyNear)
+end
+
 -- which icons the addons have, and where: icon -> { u, v, Questie's, its show flag } (looked at every
 -- SCAN_EVERY: placing them, every frame of a zoom, reads only this)
 local at = {}
 local function ScanIcons()
 	wipe(at)
+	local questieApi = mod.QuestieApi and mod.QuestieApi()
 	for name, lib in pairs(PinLibs()) do
 		local pins = lib.worldmapPins
 		local questie = name == QUESTIE_LIB or name == mod.QUESTIE_MODULE
-		if type(pins) == "table" then
+		if type(pins) == "table" and not (questie and questieApi) then
 			for icon, data in pairs(pins) do
 				if type(icon) == "table" and type(data) == "table" and icon.SetPoint and not (questie and icon.type == "line") then
 					local ok, wu, wv = pcall(IconWorld, icon, data)
@@ -86,6 +297,7 @@ local function ScanIcons()
 			end
 		end
 	end
+	if questieApi then ScanQuestieProxies() else qProxyCount = 0 end
 end
 mod.OwnScanIcons = ScanIcons
 
@@ -98,7 +310,7 @@ local function PlaceIcons()
 	local hw, hh = view:GetWidth() / 2 + 16, view:GetHeight() / 2 + 16
 	local profile = _G.Questie and Questie.db and Questie.db.profile
 	local questieOn = zoom >= QUESTIE_FROM and not (profile and profile.enabled == false)
-	local seen = {}
+	wipe(seen)
 	for icon, a in pairs(at) do
 		local x, y = (a[1] - u) / pu, (a[2] - v) / pv
 		local on
@@ -132,6 +344,7 @@ local function PlaceIcons()
 	for icon in pairs(moved) do
 		if not seen[icon] and icon:GetParent() == iconLayer then icon:Hide() end
 	end
+	PlaceQuestieProxies(u, v, pu, pv, hw, hh, questieOn)
 end
 mod.OwnPlaceIcons = PlaceIcons
 
@@ -177,6 +390,10 @@ function mod.OwnViewPlace()
 	canvas:SetPoint("TOPLEFT", view, "TOPLEFT", view:GetWidth() / 2 / own.scale - own.x * w,
 		-(view:GetHeight() / 2 / own.scale - own.y * h))
 	PlaceIcons()
+	if mod.OwnQuestiePaths and own.u and own.v and own.zoom then
+		local pu, pv = input.PerPx(own.zoom)
+		mod.OwnQuestiePaths("move", own.u, own.v, view:GetWidth() / 2 * pu, view:GetHeight() / 2 * pv)
+	end
 	if mod.OwnQuestAreaMoved then mod.OwnQuestAreaMoved() end     -- (a quest's area: PadView.lua)
 	-- (your group's dots are sized for the view's scale: Nav.lua's)
 	if own.scale ~= placedScale then
@@ -263,10 +480,13 @@ local function Build()
 	-- (the window resized in a fight: the art, OpenMap's icons and your arrow laid out for it, not only the
 	-- addons' icons, which PlaceIcons puts by the view's size)
 	view:SetScript("OnSizeChanged", function() if mod.OwnViewResized then mod.OwnViewResized() end end)
+	view:SetScript("OnHide", HideQuestieProxyTip)
 	view:SetScript("OnUpdate", function(_, elapsed)
 		mod.OwnDragTrack()
 		scanAt = scanAt + elapsed
 		if scanAt >= SCAN_EVERY then scanAt = 0 ScanIcons() PlaceIcons() LiftNew() end
+		qTipAt = qTipAt + elapsed
+		if qTipAt >= 0.05 then qTipAt = 0 UpdateQuestieProxyTip() end
 	end)
 	return true
 end
@@ -352,6 +572,10 @@ function mod.OwnViewStart()
 	view:Show()
 	ScanIcons()
 	mod.OwnViewPlace()
+	if mod.OwnQuestiePaths and own.u and own.v and own.zoom then
+		local pu, pv = input.PerPx(own.zoom)
+		mod.OwnQuestiePaths("start", own.u, own.v, view:GetWidth() / 2 * pu, view:GetHeight() / 2 * pv)
+	end
 	if mod.RefreshQuests then pcall(mod.RefreshQuests, mod) end   -- (your quests as OpenMap's icons: Quests.lua)
 	if mod.RefreshGroup then pcall(mod.RefreshGroup) end     -- (your group on the view: Nav.lua)
 	return true
@@ -366,10 +590,14 @@ function mod.OwnViewStop(sync)
 	-- (combat over: the view on Blizzard's canvas, then the art back on it, in the same frame: nothing jumps)
 	if sync and not InCombatLockdown() and mod.SetViewNow then mod.SetViewNow(scale, x, y) end
 	GiveBackIcons()
+	HideQuestieProxyTip()
+	HideQuestieProxies(1)
+	qProxyCount = 0
 	S.Rehost(nil)
 	for f, strata in pairs(strataOf) do f:SetFrameStrata(strata) end
 	wipe(strataOf)
 	Lower()                       -- (after the move back: the game resets the levels of a frame given another parent)
+	if mod.OwnQuestiePaths then mod.OwnQuestiePaths(false) end
 	if view then view:Hide() end
 	sc.Child:SetAlpha(1)
 	if mod.RefreshQuests then pcall(mod.RefreshQuests, mod) end
@@ -424,7 +652,8 @@ function mod:CombatCheck()
 		n = n + 1
 		if n <= 4 then add(Describe("addon icon " .. n, icon)) end
 	end
-	add(("addons' icons moved: %d, known: %d"):format(n, (function() local c = 0 for _ in pairs(at) do c = c + 1 end return c end)()))
+	add(("addons' icons moved: %d, known: %d, questie proxies: %d/%d"):format(n,
+		(function() local c = 0 for _ in pairs(at) do c = c + 1 end return c end)(), qProxyShown, qProxyCount))
 	mod.db.combatcheck = { at = date and date("%Y-%m-%d %H:%M:%S") or "", lines = lines }
 	for _, line in ipairs(lines) do ns:Print(line) end
 	ns:Print("Saved for a report: /reload, then it's in OpenMapDB (worldmap, combatcheck).")

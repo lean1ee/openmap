@@ -237,8 +237,9 @@ local function Channel(to)
 	elseif to == "guild" then
 		if IsInGuild() then return "GUILD" end
 	elseif to == "target" then
-		if UnitIsPlayer("target") and not UnitIsUnit("target", "player") then
-			return "WHISPER", GetUnitName("target", true)
+		if Safe.Call(UnitIsPlayer, "target") and not Safe.Call(UnitIsUnit, "target", "player") then
+			local target = Safe.Call(GetUnitName, "target", true)
+			if type(target) == "string" and target ~= "" then return "WHISPER", target end
 		end
 	end
 end
@@ -364,10 +365,10 @@ waiter:SetScript("OnUpdate", function(self)
 end)
 
 local function OnAddonMessage(_, _, prefix, text, channel, from)
-	if prefix ~= PREFIX then return end
-	if Safe.IsSecret(text) or Safe.IsSecret(from) or type(text) ~= "string" or type(from) ~= "string" then return end
+	if Safe.IsSecret(prefix) or prefix ~= PREFIX then return end
+	if Safe.IsSecret(text) or Safe.IsSecret(from) or Safe.IsSecret(channel) or type(text) ~= "string" or type(from) ~= "string" then return end
 	local name = Ambiguate(from, "none")
-	if name == UnitName("player") then return end   -- (your own, sent to your group or guild)
+	if name == Safe.Call(UnitName, "player") then return end   -- (your own, sent to your group or guild)
 	local kind, m, x, y, color, note = strsplit("\t", text, 6)
 	if kind == "V1" then
 		if channel ~= "WHISPER" and mod.HeardVersion then mod.HeardVersion(m, x) end   -- (a group's or guild's only)
@@ -814,7 +815,10 @@ function mod:TogglePins(on)
 	if not list then return end
 	if on == nil then on = not list:IsShown() end
 	if on then
-		if not map:IsShown() then ToggleWorldMap() end
+		if not map:IsShown() then
+			if InCombatLockdown() then return end
+			ToggleWorldMap()
+		end
 		RefreshList()
 		local at = mod.db.pinsAt                   -- (where it was dragged to; with the controller view, in the map's view)
 		if at and not PadView() then

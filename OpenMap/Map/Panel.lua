@@ -1849,6 +1849,7 @@ function mod.CloseMenu() if menu and menu:IsShown() then SetOpen(false) end end
 function mod:OpenMenu()
 	if not menu then return false end
 	if not map:IsShown() then
+		if InCombatLockdown() then return false end
 		ToggleWorldMap()
 		C_Timer.After(0, function() if map:IsShown() then SetOpen(true) end end)
 	else

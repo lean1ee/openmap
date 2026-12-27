@@ -2354,8 +2354,11 @@ local function Setup()
 	-- in a fight was "action blocked" again, #516. Never set up in a battleground or arena: Combat.lua)
 	Timed("Combat", mod.SetupCombat, mod, map)
 	ns.RegisterEvent(viewOwner, "PLAYER_REGEN_ENABLED", mod.CombatOver)
-	-- (a fight with the map open: the own view, OwnView.lua)
-	ns.RegisterEvent(viewOwner, "PLAYER_REGEN_DISABLED", function() if mod.OwnViewStart then mod.OwnViewStart() end end)
+	-- (a fight with the map open: the own view, OwnView.lua; InCombatLockdown can still be false during
+	-- PLAYER_REGEN_DISABLED, so retry on the next frame if it didn't start yet)
+	ns.RegisterEvent(viewOwner, "PLAYER_REGEN_DISABLED", function()
+		if mod.OwnViewStart and not mod.OwnViewStart() then C_Timer.After(0, mod.OwnViewStart) end
+	end)
 	-- (the map built ahead once the loading screen is gone: Prebuild)
 	if not ns.RegisterEvent(prebuildOwner, "LOADING_SCREEN_DISABLED", PrebuildSoon) then
 		ns.RegisterEvent(prebuildOwner, "PLAYER_ENTERING_WORLD", PrebuildSoon)

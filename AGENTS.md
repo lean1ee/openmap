@@ -92,3 +92,11 @@ Match the surrounding code: tabs in Lua, short comments that say why (not what),
 names, no new dependencies without a reason. Text the player reads goes through `ns.L["..."]`
 (it's translated: `tools/locale/README.md`); a new or changed text needs its translations too. Keep changes focused; no drive-by
 reformatting. Docs are plain and specific: say what a thing does, not how great it is.
+
+## Workspace Constraints (WoW Forever)
+
+Target environment: **WoW Forever (`1.60.1` build `71619`, TOC `16001`)**, Midnight-compatible secret-values & combat-lockdown APIs.
+
+- **Sync to client**: After editing files in `openmap/OpenMap/`, always run `../sync_openmap.sh` (validates Lua syntax via `luajit -bl` and syncs `OpenMap/` to WoW `_forever_/Interface/AddOns/OpenMap`, excluding Retail-only assets).
+- **SavedVariables**: Never modify WoW `SavedVariables` (`OpenMapDB`, `OpenMapCharDB`) while `Wow.exe` is running.
+- **Standards**: Follow Blizzard Midnight Secret Values & Combat Lockdown / Taint rules (see shared reference in `../PitBull4/Docs/STANDARDS.md`) in addition to OpenMap's own `tools/offline-test/` suite.

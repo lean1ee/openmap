@@ -584,19 +584,31 @@ local function CreateCatcher()
 			RefreshTray()
 		elseif panning then
 			panning = false
-			sc.mouseButtonInfo.LeftButton.down = false
+			if sc.OnMouseUp then sc:OnMouseUp("LeftButton") end
 		end
 	end)
 	catcher:SetScript("OnMouseWheel", function(_, delta) mod.WheelZoom(delta) end)
 	catcher:SetScript("OnUpdate", Move)
-	catcher:EnableKeyboard(true)
-	catcher:SetPropagateKeyboardInput(true)
+	local passing = false
+	local function TakeKeys()
+		if InCombatLockdown() then
+			if not passing then catcher:EnableKeyboard(false) end
+			return
+		end
+		catcher:SetPropagateKeyboardInput(true)
+		passing = true
+		catcher:EnableKeyboard(true)
+	end
+	TakeKeys()
+	catcher:HookScript("OnShow", TakeKeys)
+	ns.RegisterEvent(catcher, "PLAYER_REGEN_ENABLED", function() if catcher:IsShown() then TakeKeys() end end)
 	catcher:SetScript("OnKeyDown", function(self, key)
 		local undo = key == "Z" and IsControlKeyDown()
 		if (undo or key == "ESCAPE") and not InCombatLockdown() then
 			self:SetPropagateKeyboardInput(false)
+			passing = false
 			if undo then Undo() RefreshTray() else mod:ToggleSketch(false) end
-			C_Timer.After(0, function() if not InCombatLockdown() then self:SetPropagateKeyboardInput(true) end end)
+			C_Timer.After(0, TakeKeys)
 		end
 	end)
 end
@@ -629,6 +641,7 @@ function mod:ToggleSketch(on, pin, dock, sess)
 	if on == nil then on = not drawing end
 	if not map then return end
 	if on and not map:IsShown() then
+		if InCombatLockdown() then return end
 		ToggleWorldMap()                          -- (then once it's up and built)
 		C_Timer.After(0, function() if map:IsShown() then mod:ToggleSketch(true, pin, dock, sess) end end)
 		return

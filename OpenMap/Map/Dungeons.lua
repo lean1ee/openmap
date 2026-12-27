@@ -1604,6 +1604,21 @@ local function DungeonArea(zones, areaId)
 	return dungeonOf[areaId]
 end
 
+local function ScanChunk(QDB, zones, ids, found, i)
+	for _ = 1, 500 do
+		i = i + 1
+		local id = ids[i]
+		if not id then return i end
+		local z = QDB.QueryQuestSingle(id, "zoneOrSort")
+		local area = z and z > 0 and DungeonArea(zones, z)
+		if area then
+			found[area] = found[area] or {}
+			tinsert(found[area], id)
+		end
+	end
+	return i
+end
+
 local function Scan(done)
 	local QDB, zones = Questie()
 	if not QDB or not zones:GetDungeons() then return done(false) end
@@ -1611,20 +1626,9 @@ local function Scan(done)
 	for id in pairs(QDB.QuestPointers) do ids[#ids + 1] = id end
 	local found, i = {}, 0
 	local function Step()
-		local ok, err = pcall(function()
-			for _ = 1, 500 do
-				i = i + 1
-				local id = ids[i]
-				if not id then return end
-				local z = QDB.QueryQuestSingle(id, "zoneOrSort")
-				local area = z and z > 0 and DungeonArea(zones, z)
-				if area then
-					found[area] = found[area] or {}
-					tinsert(found[area], id)
-				end
-			end
-		end)
-		if not ok then geterrorhandler()(err) return done(false) end
+		local ok, nextI = pcall(ScanChunk, QDB, zones, ids, found, i)
+		if not ok then geterrorhandler()(nextI) return done(false) end
+		i = nextI
 		if ids[i] then C_Timer.After(0, Step) else done(found) end
 	end
 	Step()

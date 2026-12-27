@@ -329,6 +329,7 @@ end
 -- replaces AreaLabelFrameMixin's OnUpdate: the place under the cursor, with its levels. The stitched
 -- map is on the zone you're looking at, so that zone is the map's own: where the game names no
 -- area in it, its own name (Blizzard's label showed none there: its title went missing, #25)
+local labelCache = setmetatable({}, { __mode = "k" })
 local function AreaLabelOnUpdate(self)
 	self:ClearLabel(MAP_AREA_LABEL_TYPE.AREA_NAME)
 	if mod.InstanceWorldHidden() then self:EvaluateLabels() return end
@@ -342,13 +343,14 @@ local function AreaLabelOnUpdate(self)
 			-- a map lookup and its strings every frame the cursor is over the map
 			local lvl = ns.Safe.Value(UnitLevel("player"))
 			local _, rank = FishingRank()
-			local c = self.omLabel
+			local c = labelCache[self]
 			if c and c.id == id and c.lvl == lvl and c.rank == rank and c.zl == mod.db.zoneLevels then
 				name, fish = c.name, c.fish
 			else
 				name = MapName(id)
 				if name then name, fish = name .. LevelText(id), FishingText(id) end
-				self.omLabel = { id = id, lvl = lvl, rank = rank, zl = mod.db.zoneLevels, name = name, fish = fish }
+				if not c then c = {} labelCache[self] = c end
+				c.id, c.lvl, c.rank, c.zl, c.name, c.fish = id, lvl, rank, mod.db.zoneLevels, name, fish
 			end
 		elseif x >= 0 and x <= 1 and y >= 0 and y <= 1 then
 			name = MapUtil.FindBestAreaNameAtMouse(mapID, x, y)
@@ -1019,33 +1021,34 @@ end
 -- combat and only while the map is closed, once the map is built and again on reaching a new zone;
 -- let go with the held view as the map opens (warmRelease). One table: the file has many locals
 local Around = { MOST = 400, step = 10, tex = {}, n = 0, files = nil, at = 1, mapID = nil }
+local function WarmAroundStep()
+	local files = Around.files
+	for _ = 1, Around.step do
+		local i = Around.at
+		if i <= #files then
+			local t = WarmSlot(Around.tex, i)
+			t:SetTexture(files[i])
+			t:Show()
+			Around.at = i + 1
+			-- (the slots in use so far, an earlier set's beyond them included: what the opening lets go)
+			if i > Around.n then Around.n = i end
+		elseif Around.n > #files then
+			-- Leaving a zone can drop hundreds of files. Share the feed's per-frame limit.
+			Around.tex[Around.n]:SetTexture(nil)
+			Around.tex[Around.n]:Hide()
+			Around.n = Around.n - 1
+		else
+			break
+		end
+	end
+	if Around.at > #files and Around.n <= #files then Around.files = nil end
+end
 Around.feed = CreateFrame("Frame")
 Around.feed:Hide()
 Around.feed:SetScript("OnUpdate", function(self)
 	-- (a fight began: paused till it ends, PLAYER_REGEN_ENABLED; the map opened: dropped, WarmLetGo)
 	if map:IsShown() or InCombatLockdown() or not Around.files then self:Hide() return end
-	mod.TimeAfter("art round you warmed (a frame's worth)", function()
-		local files = Around.files
-		for _ = 1, Around.step do
-			local i = Around.at
-			if i <= #files then
-				local t = WarmSlot(Around.tex, i)
-				t:SetTexture(files[i])
-				t:Show()
-				Around.at = i + 1
-				-- (the slots in use so far, an earlier set's beyond them included: what the opening lets go)
-				if i > Around.n then Around.n = i end
-			elseif Around.n > #files then
-				-- Leaving a zone can drop hundreds of files. Share the feed's per-frame limit.
-				Around.tex[Around.n]:SetTexture(nil)
-				Around.tex[Around.n]:Hide()
-				Around.n = Around.n - 1
-			else
-				break
-			end
-		end
-		if Around.at > #files and Around.n <= #files then Around.files = nil end
-	end)
+	mod.TimeAfter("art round you warmed (a frame's worth)", WarmAroundStep)
 	if warmFrame then warmFrame:Show() end
 	if not Around.files then self:Hide() end
 end)
@@ -1056,7 +1059,12 @@ function mod.WarmAround()
 		C_Timer.After(3, mod.WarmAround)
 		return
 	end
-	local mapID = ns.Safe.Value(C_Map.GetBestMapForUnit("player"))
+	local mapID
+	if ns.Safe.Call then
+		mapID = ns.Safe.Call(C_Map.GetBestMapForUnit, "player")
+	else
+		mapID = ns.Safe.Value(C_Map.GetBestMapForUnit("player"))
+	end
 	if not mapID or (mapID == Around.mapID and Around.n > 0) then return end
 	local files = ns.MapStitch.WarmFiles(mapID, Around.MOST)
 	if #files == 0 then return end
@@ -1067,25 +1075,26 @@ end
 -- drawn by then, holding the files themselves): all in one frame, the game unloaded the rest at once,
 -- a stall of about a second each time the map opened. The map closing stops it (WarmHold holds again)
 local WARM_STEP = 15            -- files let go a frame: 1,200 over about 1.5 s
+local function WarmReleaseStep()
+	for _ = 1, WARM_STEP do
+		if warmN > 0 then
+			warmTex[warmN]:SetTexture(nil)
+			warmTex[warmN]:Hide()
+			warmN = warmN - 1
+		elseif Around.n > 0 then          -- (the files round you after the held view's)
+			Around.tex[Around.n]:SetTexture(nil)
+			Around.tex[Around.n]:Hide()
+			Around.n = Around.n - 1
+		else
+			break
+		end
+	end
+end
 local warmRelease = CreateFrame("Frame")
 warmRelease:Hide()
 warmRelease:SetScript("OnUpdate", function(self)
 	if not map:IsShown() or not warmFrame then self:Hide() return end
-	mod.TimeAfter("warm art let go (a frame's worth)", function()
-		for _ = 1, WARM_STEP do
-			if warmN > 0 then
-				warmTex[warmN]:SetTexture(nil)
-				warmTex[warmN]:Hide()
-				warmN = warmN - 1
-			elseif Around.n > 0 then          -- (the files round you after the held view's)
-				Around.tex[Around.n]:SetTexture(nil)
-				Around.tex[Around.n]:Hide()
-				Around.n = Around.n - 1
-			else
-				break
-			end
-		end
-	end)
+	mod.TimeAfter("warm art let go (a frame's worth)", WarmReleaseStep)
 	if warmN == 0 and Around.n == 0 then
 		Around.mapID = nil                        -- (let go: the next closing warms round you again)
 		warmFrame:Hide()
@@ -1160,7 +1169,7 @@ local function DrawQuestiePaths()
 	QPATH.set = QPATH.set or S.PinSet("questiepaths", 0, 1)
 	S.ClearPinSet(QPATH.set)
 	QPATH.dirty, QPATH.at = false, GetTime()
-	if not (mod.IsStitched() or (mod.PadViewOn and mod.PadViewOn())) or not QPATH.near then return end
+	if not (mod.IsStitched() or (mod.OwnViewOn and mod.OwnViewOn()) or (mod.PadViewOn and mod.PadViewOn())) or not QPATH.near then return end
 	local zones = QPATH.zones
 	if W then
 		local routes = {}
@@ -1297,6 +1306,44 @@ function mod.PadQuestiePaths(on)
 		if QPATH.hooked then QPATH.dirty = true QPATH.tick:Show() end
 	else
 		QPATH.tick:Hide()
+	end
+end
+
+-- for OwnView.lua: prime QPATH.view and redraw paths when OwnView starts or pans/zooms in combat,
+-- and keep QPATH.set lifted above the art on OwnView (and cleaned up on OwnViewStop)
+function mod.OwnQuestiePaths(state, u, v, hu, hv)
+	if not state then
+		if QPATH.set then
+			if not (map and map:IsShown()) then
+				S.ClearPinSet(QPATH.set)
+				QPATH.tick:Hide()
+			end
+			if QPATH.set.frame and S.Roots then
+				local _, pinRoot = S.Roots()
+				if pinRoot then QPATH.set.frame:SetFrameLevel(pinRoot:GetFrameLevel() + 1) end
+			end
+		end
+		QPATH.dirty = true
+		return
+	end
+	HookQuestiePaths()
+	if not QPATH.hooked then return end
+	if not u and mod.PinView then u, v, hu, hv = mod.PinView() end
+	if not (u and v and hu and hv) then return end
+	local w = QPATH.view
+	local changed = w[1] ~= u or w[2] ~= v or w[3] ~= hu or w[4] ~= hv
+	if changed then w[1], w[2], w[3], w[4] = u, v, hu, hv end
+	QPATH.tick:Show()
+	if state == "start" then
+		QPATH.moved, QPATH.movedAt = true, 0
+		QuestieNearNow()
+		if QPATH.dirty or QPATH.near then DrawQuestiePaths() end
+		if QPATH.set and QPATH.set.frame and S.Roots then
+			local _, pinRoot = S.Roots()
+			if pinRoot then QPATH.set.frame:SetFrameLevel(pinRoot:GetFrameLevel() + 1) end
+		end
+	elseif changed then
+		QPATH.moved, QPATH.movedAt = true, GetTime()
 	end
 end
 

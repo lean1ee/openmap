@@ -109,7 +109,7 @@ boot:SetScript("OnEvent", function(self, event, name)
 					ns:Print(ns.L["With the controller, OpenMap's settings are in its menu on the map: leave Options with B, open the map and press A on the OpenMap button."])
 					return
 				end
-				if SettingsPanel then HideUIPanel(SettingsPanel) end
+				if SettingsPanel and not InCombatLockdown() then HideUIPanel(SettingsPanel) end
 				OpenOptions()
 			end)
 			Settings.RegisterAddOnCategory(Settings.RegisterCanvasLayoutCategory(panel, "OpenMap"))
