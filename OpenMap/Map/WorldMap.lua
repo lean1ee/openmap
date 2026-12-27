@@ -232,17 +232,15 @@ local function SetView(scale, x, y)
 		end
 		return
 	end
-	local wantScale, wantX, wantY = scale, x, y
 	sc.currentScale, sc.targetScale, sc.zoomTarget = scale, scale, scale
 	sc.Child:SetScale(scale)
-	local refused = false
 	sc:CalculateScrollExtents()
 	x = Clamp(x, sc.scrollXExtentsMin, sc.scrollXExtentsMax)
 	y = Clamp(y, sc.scrollYExtentsMin, sc.scrollYExtentsMax)
 	sc.targetScrollX, sc.targetScrollY, sc.currentScrollX, sc.currentScrollY = x, y, x, y
 	sc:SetNormalizedHorizontalScroll(x)
 	sc:SetNormalizedVerticalScroll(y)
-	waitingView = refused and { mapID = map:GetMapID(), scale = wantScale, x = wantX, y = wantY } or nil
+	waitingView = nil
 	local start = openStart and debugprofilestop and debugprofilestop()
 	local g, t0 = Before(), Clock()
 	viewSetting = true
@@ -357,7 +355,9 @@ local function CursorOffset()
 	local x, y = PadCursor()
 	if not x then x, y = GetCursorPosition() end
 	local es = sc:GetEffectiveScale()
-	return x / es - (sc:GetLeft() + sc:GetWidth() / 2), (sc:GetTop() - sc:GetHeight() / 2) - y / es
+	local left, top = sc:GetLeft(), sc:GetTop()
+	if not (x and y and es and es > 0 and left and top) then return nil, nil end
+	return x / es - (left + sc:GetWidth() / 2), (top - sc:GetHeight() / 2) - y / es
 end
 
 -- world units (normalized) per view px at `zoom`
@@ -546,6 +546,7 @@ local function ZoomAtCursor(factor)
 	-- (following you: the zoom is about you, in the middle, not the cursor)
 	local fu, fv = FollowPoint()
 	if fu then u, v, sx, sy = fu, fv, 0, 0 end
+	if not (sx and sy) then return end
 	local from = anim and anim.mode == "anchor" and anim.target or zoom
 	local most = MaxZoomAt(u + sx * pu, v + sy * pv)
 	if factor > 1 then most = math.max(most, from) end
@@ -601,6 +602,7 @@ mod.PadStickTilt = PadStickTilt   -- (PadView.lua's zoom too)
 local function PadZoom(elapsed, tilt)
 	local u, v, zoom = View()
 	local sx, sy = CursorOffset()
+	if not (sx and sy) then return end
 	local pu, pv = PerPx(zoom)
 	local cu, cv = u + sx * pu, v + sy * pv
 	anim = nil
@@ -647,10 +649,13 @@ local function Animate(_, elapsed)
 			-- grabbed mid-zoom: what's under the cursor now is what the cursor carries
 			local u, v = View()
 			local sx, sy = CursorOffset()
-			local pu, pv = PerPx(z)
-			a.u, a.v, a.sx, a.sy = u + sx * pu, v + sy * pv, sx, sy
+			if sx and sy then
+				local pu, pv = PerPx(z)
+				a.u, a.v, a.sx, a.sy = u + sx * pu, v + sy * pv, sx, sy
+			end
 		elseif down then
-			a.sx, a.sy = CursorOffset()
+			local sx, sy = CursorOffset()
+			if sx and sy then a.sx, a.sy = sx, sy end
 		end
 		if not down then
 			-- (following you: the zoom stays about you as you move)
@@ -2426,6 +2431,7 @@ function mod.CursorWorld()
 	if not active then return end
 	local u, v, zoom = View()
 	local sx, sy = CursorOffset()
+	if not (sx and sy) then return end
 	local pu, pv = PerPx(zoom)
 	return u + sx * pu, v + sy * pv, pu, pv
 end
@@ -2465,7 +2471,11 @@ function mod.FitZoom(mapID) return FitZoom(mapID) end
 -- the deepest zoom (the menu's slider and the options): the zoom levels are rebuilt for it
 function mod.SetMaxZoom(v)
 	mod.db.maxZoom = math.max(MAX_ZOOM[1], math.min(MAX_ZOOM[2], v))
-	if map and active then KeepPadCursor(sc.OnCanvasSizeChanged, sc) end
+	if map and active then
+		ns.OutOfCombat("worldmap:maxZoom", function()
+			if map and active then KeepPadCursor(sc.OnCanvasSizeChanged, sc) end
+		end)
+	end
 end
 function mod.HostMap() return active and map:GetMapID() or nil end
 -- the close-up layers again, for the view as it is (a setting changed)
@@ -2609,7 +2619,9 @@ local function ApplyChart()
 	if active and map:IsShown() then u, v, zoom = View() end
 	S.Chart.SetShown(mod.db.chart)
 	if active then
-		sc:CreateZoomLevels()                       -- (ours: OnCreateZoomLevels, from the new least zoom)
+		ns.OutOfCombat("worldmap:chartZoomLevels", function()
+			if active and sc then sc:CreateZoomLevels() end
+		end)
 		if u then ShowWorld(u, v, Clamp(zoom, LeastZoom(), MaxZoomAt(u, v))) end
 	end
 end
@@ -2650,7 +2662,9 @@ function mod:BrowseInstanceWorld()
 		or not map or not map:IsShown() or not Stitchable(map:GetMapID()) then return end
 	self.instanceWorldBrowsing = true
 	self:RefreshInstancePins()
-	sc:CreateZoomLevels()
+	ns.OutOfCombat("worldmap:browseZoomLevels", function()
+		if sc then sc:CreateZoomLevels() end
+	end)
 	local u, v, zoom
 	if self.InstanceEntranceView then u, v, zoom = self.InstanceEntranceView() end
 	if not u and self.outsideInstanceView then

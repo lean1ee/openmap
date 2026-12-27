@@ -651,6 +651,11 @@ local function SetUpPins(name, pins)
 	lateFrame:Hide()
 	lateFrame:SetScript("OnUpdate", function(f)
 		if not next(late) or not map:IsShown() then f:Hide() return end
+		if InCombatLockdown() then
+			f:Hide()
+			ns.OutOfCombat(f, function() if next(late) and map:IsShown() then f:Show() end end)
+			return
+		end
 		local canvas = provider:GetMap()
 		local mapID = canvas and canvas:GetMapID()
 		local registered = pins.worldmapPins

@@ -223,7 +223,7 @@ end
 local function Hover()
 	local u, v, pu, pv = mod.CursorWorld()
 	local map = WorldMapFrame
-	if not u or not pu or (map and map.IsCanvasMouseFocus and not map:IsCanvasMouseFocus() and not mod.PadCursor()) then return Light(nil) end
+	if not u or not pu or (map and map.IsCanvasMouseFocus and not map:IsCanvasMouseFocus() and not mod.PadCursor() and not (mod.OwnViewHover and mod.OwnViewHover())) then return Light(nil) end
 	local best, bestD = nil, HOVER_PX
 	for _, route in ipairs(routes) do
 		local way = route.way

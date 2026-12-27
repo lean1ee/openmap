@@ -1490,7 +1490,7 @@ local function RefreshGroup(afterMapChange)
 	local members, eligible, units, roster = {}, {}, {}, {}
 	for i = 1, raid and 40 or 4 do
 		local unit = (raid and "raid" or "party") .. i
-		if UnitExists(unit) and not UnitIsUnit(unit, "player") then
+		if Safe.Call(UnitExists, unit) and not Safe.Call(UnitIsUnit, unit, "player") then
 			members[#members + 1] = unit
 			if stockPin then
 				local x, y = UnitMapPosition(unit, host)

@@ -263,7 +263,8 @@ sender:SetScript("OnUpdate", function(self, elapsed)
 	-- (appearing offline: only the goodbye goes, so they stop showing where you were)
 	if AppearOffline() and m.text ~= "L0" then return end
 	if m.bn then
-		if BNSendGameData then pcall(BNSendGameData, m.bn, PREFIX, m.text) end
+		local sendBN = C_BattleNet and C_BattleNet.SendGameData or BNSendGameData
+		if sendBN then pcall(sendBN, m.bn, PREFIX, m.text) end
 	elseif C_ChatInfo and C_ChatInfo.SendAddonMessage then
 		pcall(C_ChatInfo.SendAddonMessage, PREFIX, m.text, m.channel, m.target)
 	end

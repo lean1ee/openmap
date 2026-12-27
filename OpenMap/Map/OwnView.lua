@@ -408,10 +408,14 @@ end
 -- frame ended at the top, the art over the icons: no icons in a fight)
 local lifted = {}               -- the frames in the order they were lifted (parents first)
 local LiftNew                   -- (below)
-local function Collect(frame, list)
+local Collect
+local function CollectChildren(list, ...)
+	for i = 1, select("#", ...) do Collect(select(i, ...), list) end
+end
+Collect = function(frame, list)
 	if not frame then return end
 	list[#list + 1] = frame
-	for _, child in ipairs({ frame:GetChildren() }) do Collect(child, list) end
+	CollectChildren(list, frame:GetChildren())
 end
 -- (read before the frames are moved onto the view: the game resets a frame's level, and its children's with
 -- it, when it's given another parent, so levels read after S.Rehost were already moved: the art and the icons
@@ -431,17 +435,25 @@ end
 -- frames OpenMap made since the view came up, at the art's own levels (the close-up's, a shade's ...): under
 -- the view, unseen: lifted as the rest were (one made at its parent's level already is over the view)
 local liftStep, liftTops
-LiftNew = function()
-	if not liftStep then return end
-	local list = {}
-	for _, top in ipairs(liftTops) do Collect(top, list) end
-	for _, f in ipairs(list) do
-		if levels[f] == nil and f:GetFrameLevel() < LEVEL then
-			levels[f] = f:GetFrameLevel()
-			f:SetFrameLevel(math.min(9900, levels[f] + liftStep))
+local VisitLiftNew
+local function VisitLiftChildren(...)
+	for i = 1, select("#", ...) do VisitLiftNew(select(i, ...)) end
+end
+VisitLiftNew = function(f)
+	if not f then return end
+	if levels[f] == nil then
+		local lvl = f:GetFrameLevel()
+		if lvl < LEVEL then
+			levels[f] = lvl
+			f:SetFrameLevel(math.min(9900, lvl + liftStep))
 			lifted[#lifted + 1] = f
 		end
 	end
+	VisitLiftChildren(f:GetChildren())
+end
+LiftNew = function()
+	if not liftStep then return end
+	for i = 1, #liftTops do VisitLiftNew(liftTops[i]) end
 end
 local function Lower()
 	for _, f in ipairs(lifted) do
@@ -492,16 +504,18 @@ local function Build()
 end
 
 -- a drag on the view (or on one of OpenMap's icons in a fight): the view carried with the cursor
-function mod.OwnDragStart(button)
-	if not own.on or button ~= "LeftButton" then return end
+function mod.OwnDragStart(button, force)
+	if not own.on or (not force and button ~= "LeftButton") then return end
 	local u, v, zoom = input.View()
 	local sx, sy = input.CursorOffset()
-	drag = { sx = sx, sy = sy, u = u, v = v, zoom = zoom, moved = false }
+	if not (sx and sy) then return end
+	drag = { button = button or "LeftButton", sx = sx, sy = sy, u = u, v = v, zoom = zoom, moved = false }
 end
 function mod.OwnDragTrack()
 	if not drag then return end
-	if not IsMouseButtonDown("LeftButton") or not own.on then return end
+	if not IsMouseButtonDown(drag.button) or not own.on then return end
 	local sx, sy = input.CursorOffset()
+	if not (sx and sy) then return end
 	local dx, dy = sx - drag.sx, sy - drag.sy
 	if not drag.moved and dx * dx + dy * dy <= 20 then return end   -- (Blizzard's click distance, squared)
 	drag.moved = true

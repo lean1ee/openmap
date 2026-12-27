@@ -574,8 +574,13 @@ local function CreateCatcher()
 		if button == "LeftButton" then
 			Start()
 		elseif button == "RightButton" and not PadView() then   -- (Blizzard's pan: not from here with the controller view)
-			panning = true
-			sc:OnMouseDown("LeftButton")   -- Blizzard's own drag-to-pan
+			if InCombatLockdown() or (mod.OwnViewOn and mod.OwnViewOn()) then
+				panning = "own"
+				if mod.OwnDragStart then mod.OwnDragStart("RightButton", true) end
+			else
+				panning = "blizz"
+				sc:OnMouseDown("LeftButton")   -- Blizzard's own drag-to-pan
+			end
 		end
 	end)
 	catcher:SetScript("OnMouseUp", function(_, button)
@@ -583,8 +588,13 @@ local function CreateCatcher()
 			Finish()
 			RefreshTray()
 		elseif panning then
+			local mode = panning
 			panning = false
-			if sc.OnMouseUp then sc:OnMouseUp("LeftButton") end
+			if mode == "own" then
+				if mod.OwnDragStop then mod.OwnDragStop() end
+			elseif sc.OnMouseUp and not InCombatLockdown() then
+				sc:OnMouseUp("LeftButton")
+			end
 		end
 	end)
 	catcher:SetScript("OnMouseWheel", function(_, delta) mod.WheelZoom(delta) end)
